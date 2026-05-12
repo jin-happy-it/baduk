@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>AI 바둑 코치 v7.3 (교육용 심층분석 완결판)</title>
+    <style>
+        :root { --board: #eec170; --black: #2c3e50; --white: #ecf0f1; --primary: #3498db; --danger: #e74c3c; --success: #2ecc71; --warning: #f39c12; }
+        * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+        body { background: #f1f3f5; font-family: 'Pretendard', sans-serif; display: flex; flex-direction: column; align-items: center; padding: 10px; }
+        .app-container { width: 100%; max-width: 450px; display: flex; flex-direction: column; gap: 10px; }
+        
+        .score-gauge-container { width: 100%; background: #ccc; height: 26px; border-radius: 13px; overflow: hidden; display: flex; position: relative; border: 2px solid #2c3e50; margin-bottom: 5px; }
+        .gauge-black { background: #2c3e50; height: 100%; transition: width 0.8s ease; }
+        .gauge-white { background: #ffffff; height: 100%; transition: width 0.8s ease; }
+        .score-text { position: absolute; width: 100%; text-align: center; line-height: 22px; font-size: 11px; font-weight: bold; mix-blend-mode: difference; color: white; }
+
+        .board-wrapper { width: 100%; aspect-ratio: 1 / 1; position: relative; }
+        .board { display: grid; grid-template-columns: repeat(5, 1fr); width: 100%; height: 100%; background: var(--board); border: 4px solid #4e342e; box-shadow: 0 5px 15px rgba(0,0,0,0.2); }
+        .cell { position: relative; display: flex; align-items: center; justify-content: center; }
+        .cell::before, .cell::after { content: ""; position: absolute; background: #4e342e; opacity: 0.3; }
+        .cell::before { width: 100%; height: 1px; top: 50%; }
+        .cell::after { width: 1px; height: 100%; left: 50%; }
+        
+        .stone { width: 88%; height: 88%; border-radius: 50%; z-index: 5; position: relative; }
+        .black { background: radial-gradient(circle at 30% 30%, #444, #000); box-shadow: 1px 2px 4px rgba(0,0,0,0.4); }
+        .white { background: radial-gradient(circle at 30% 30%, #fff, #bbb); box-shadow: 1px 2px 3px rgba(0,0,0,0.2); border: 1px solid #999; }
+        .last-move { position: absolute; width: 35%; height: 35%; border: 2.5px solid var(--warning); border-radius: 50%; z-index: 6; }
+        
+        .coach-card { background: white; border-radius: 15px; padding: 15px; box-shadow: 0 4px 10px rgba(0,0,0,0.05); }
+        .log-area { max-height: 200px; overflow-y: auto; font-size: 0.85rem; line-height: 1.6; margin-bottom: 10px; padding-right: 5px; }
+        .msg-box { padding: 10px; border-radius: 10px; margin-bottom: 10px; font-weight: bold; border-left: 5px solid; display: none; }
+        .msg-error { background: #fff5f5; border-color: var(--danger); color: var(--danger); }
+        .msg-result { background: #f6ffed; border-color: var(--success); color: #389e0d; }
+        
+        .btn-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+        .btn { border: none; border-radius: 10px; height: 50px; font-weight: bold; cursor: pointer; transition: 0.2s; font-size: 0.85rem; display: flex; align-items: center; justify-content: center; }
+        .btn-main { background: var(--primary); color: white; }
+        .btn-sub { background: var(--warning); color: white; }
+        .btn-success { background: var(--success); color: white; }
+        .btn-danger { background: var(--danger); color: white; }
+        .btn:disabled { background: #dee2e6; color: #adb5bd; cursor: not-allowed; opacity: 0.6; }
+        .btn:active { transform: scale(0.97); }
+
+        .rank-marker { position: absolute; width: 24px; height: 24px; background: var(--danger); color: white; border-radius: 50%; z-index: 15; border: 2px solid white; display: flex; align-items: center; justify-content: center; font-weight: bold; font-size: 0.75rem; }
+        .tactic-card { margin-bottom: 12px; padding: 12px; background: #f8f9fa; border-radius: 10px; border-left: 5px solid var(--primary); }
+    </style>
+</head>
+<body>
+<div class="app-container">
+    <div class="score-gauge-container">
+        <div id="gauge-b" class="gauge-black" style="width: 50%;"></div>
+        <div id="gauge-w" class="gauge-white" style="width: 50%;"></div>
+        <div class="score-text" id="score-label">형세 분석 대기</div>
+    </div>
+    <div class="board-wrapper"><div class="board" id="game-board"></div></div>
+    <div class="coach-card">
+        <div id="ui-msg-box" class="msg-box"></div>
+        <div class="log-area" id="log-box"><strong>[AI 코치 v7.3]</strong><br>대국을 시작하세요. 기세 좋은 공격형 AI가 준비되었습니다.</div>
+        
+        <div class="btn-grid">
+            <button class="btn btn-main" onclick="resetGame()">새 대국</button>
+            <button class="btn btn-sub" id="undo-btn" onclick="undoMove()" disabled>무르기</button>
+            <button class="btn btn-success" id="analyze-btn" onclick="analyzePosition()" disabled>🔍 심층 분석</button>
+            <button class="btn btn-danger" id="pass-btn" onclick="endGameConfirm()" disabled>🏳️ 대국 종료</button>
+        </div>
+    </div>
+</div>
+
+<script>
+    const Game = { stones: {}, turn: "black", history: [], lastMove: null, ko: null, lastAiReason: "" };
+    const boardEl = document.getElementById("game-board"), logEl = document.getElementById("log-box"), uiMsg = document.getElementById("ui-msg-box");
+    const undoBtn = document.getElementById("undo-btn"), analyzeBtn = document.getElementById("analyze-btn"), passBtn = document.getElementById("pass-btn");
+
+    function initBoard() { boardEl.innerHTML = ""; for(let r=0; r<5; r++) for(let c=0; c<5; c++) { const cell = document.createElement("div"); cell.className = "cell"; cell.id = `c-${r}-${c}`; cell.onclick = () => handleMove(r, c); boardEl.appendChild(cell); } }
+    const getAdj = (r, c) => [[r+1,c],[r-1,c],[r,c+1],[r,c-1]].filter(([nr,nc]) => nr>=0 && nr<5 && nc>=0 && nc<5);
+    
+    function getGroup(r, c, state) {
+        const color = state[`${r}-${c}`]; if(!color) return null;
+        const group = new Set([`${r}-${c}`]); const queue = [[r, c]]; let i = 0;
+        while(i < queue.length) { const [cr, cc] = queue[i++]; getAdj(cr, cc).forEach(([nr, nc]) => { const pos = `${nr}-${nc}`; if(state[pos] === color && !group.has(pos)) { group.add(pos); queue.push([nr, nc]); } }); }
+        return { group, color, libs: getLiberties(group, state) };
+    }
+    function getLiberties(group, state) {
+        let libs = new Set();
+        group.forEach(pos => { const [r, c] = pos.split("-").map(Number); getAdj(r, c).forEach(([nr, nc]) => { if(!state[`${nr}-${nc}`]) libs.add(`${nr}-${nc}`); }); });
+        return libs.size;
+    }
+
+    function tryMove(state, r, c, color) {
+        const opp = color === "black" ? "white" : "black";
+        let nextState = {...state, [`${r}-${c}`]: color};
+        let captured = [];
+        getAdj(r, c).forEach(([nr, nc]) => {
+            if(nextState[`${nr}-${nc}`] === opp) {
+                const info = getGroup(nr, nc, nextState);
+                if(info.libs === 0) { info.group.forEach(p => { delete nextState[p]; captured.push(p); }); }
+            }
+        });
+        const myInfo = getGroup(r, c, nextState);
+        if(captured.length === 0 && myInfo.libs === 0) return null;
+        if(captured.length === 1 && Game.ko === captured[0]) return null;
+        return { state: nextState, capturedCount: captured.length, koPoint: (captured.length === 1 ? `${r}-${c}` : null) };
+    }
+
+    function evaluate(state) {
+        let bScore = 0, wScore = 0; const seen = new Set();
+        for(let pos in state) {
+            if(seen.has(pos)) continue;
+            const info = getGroup(...pos.split("-").map(Number), state);
+            info.group.forEach(p => seen.add(p));
+            let attackBonus = 0;
+            info.group.forEach(p => {
+                const [r, c] = p.split("-").map(Number);
+                getAdj(r, c).forEach(([nr, nc]) => { if(state[`${nr}-${nc}`] && state[`${nr}-${nc}`] !== info.color) attackBonus += 35; });
+            });
+            let val = info.group.size * 15 + info.libs * 20 + attackBonus;
+            if(info.libs === 1) val -= 400;
+            if(info.color === "black") bScore += val; else wScore += val;
+        }
+        return { bScore, wScore, diff: wScore - bScore };
+    }
+
+    function minimax(state, depth, isMax, alpha, beta) {
+        if(depth === 0) return evaluate(state).diff;
+        let moves = []; for(let r=0; r<5; r++) for(let c=0; c<5; c++) if(!state[`${r}-${c}`]) moves.push([r,c]);
+        if(isMax) {
+            let v = -Infinity;
+            for(let [r, c] of moves) {
+                const res = tryMove(state, r, c, "white");
+                if(res) { v = Math.max(v, minimax(res.state, depth-1, false, alpha, beta)); alpha = Math.max(alpha, v); if(beta <= alpha) break; }
+            } return v === -Infinity ? evaluate(state).diff : v;
+        } else {
+            let v = Infinity;
+            for(let [r, c] of moves) {
+                const res = tryMove(state, r, c, "black");
+                if(res) { v = Math.min(v, minimax(res.state, depth-1, true, alpha, beta)); beta = Math.min(beta, v); if(beta <= alpha) break; }
+            } return v === Infinity ? evaluate(state).diff : v;
+        }
+    }
+
+    function handleMove(r, c) {
+        if(Game.stones[`${r}-${c}`] || Game.turn !== "black") return;
+        const result = tryMove(Game.stones, r, c, "black");
+        if(!result) { uiMsg.innerText = "⚠️ 자충수 혹은 패(Ko)입니다."; uiMsg.className = "msg-box msg-error"; uiMsg.style.display = "block"; return; }
+        uiMsg.style.display = "none";
+        Game.history.push(JSON.stringify({stones: Game.stones, lastMove: Game.lastMove, ko: Game.ko, lastAiReason: Game.lastAiReason}));
+        Game.stones = result.state; Game.lastMove = `${r}-${c}`; Game.ko = result.koPoint;
+        updateUI(); Game.turn = "white"; 
+        setTimeout(aiPlay, 350);
+    }
+
+    function aiPlay() {
+        let best = -Infinity, move = null, reason = "집의 균형을 맞춥니다.";
+        let moves = []; for(let r=0; r<5; r++) for(let c=0; c<5; c++) if(!Game.stones[`${r}-${c}`]) moves.push([r,c]);
+        moves.forEach(([r, c]) => {
+            const res = tryMove(Game.stones, r, c, "white");
+            if(res) {
+                let val = minimax(res.state, 2, false, -Infinity, Infinity);
+                getAdj(r, c).forEach(n => { if(Game.stones[`${n[0]}-${n[1]}`] === "black") val += 70; }); // 전투성 강화
+                if(val > best) { 
+                    best = val; move = {r, c}; 
+                    if(res.capturedCount > 0) reason = "상대 돌을 포획하여 결정적인 이득을 취합니다.";
+                    else if(getAdj(r, c).some(n => Game.stones[`${n[0]}-${n[1]}`] === "black")) reason = "상대 돌에 밀착하여 치열한 전투를 유도합니다.";
+                }
+            }
+        });
+        if(move) {
+            const res = tryMove(Game.stones, move.r, move.c, "white");
+            Game.stones = res.state; Game.lastMove = `${move.r}-${move.c}`; Game.ko = res.koPoint; Game.lastAiReason = reason;
+        }
+        Game.turn = "black"; updateUI();
+    }
+
+    function updateUI() {
+        render(); 
+        const scores = evaluate(Game.stones);
+        const total = Math.abs(scores.bScore) + Math.abs(scores.wScore) || 2;
+        let bPct = Math.max(10, Math.min(90, (scores.bScore / total) * 100));
+        document.getElementById("gauge-b").style.width = bPct + "%";
+        document.getElementById("gauge-w").style.width = (100 - bPct) + "%";
+        document.getElementById("score-label").innerText = `흑 ${Math.round(bPct)}% vs 백 ${Math.round(100-bPct)}%`;
+        
+        const hasStarted = Object.keys(Game.stones).length > 0;
+        undoBtn.disabled = Game.history.length === 0;
+        analyzeBtn.disabled = !hasStarted;
+        passBtn.disabled = !hasStarted;
+    }
+
+    function render() {
+        for(let r=0; r<5; r++) for(let c=0; c<5; c++) {
+            const pos = `${r}-${c}`, cell = document.getElementById(`c-${pos}`);
+            cell.innerHTML = "";
+            if(Game.stones[pos]) {
+                const s = document.createElement("div"); s.className = `stone ${Game.stones[pos]}`;
+                if(getGroup(r, c, Game.stones).libs === 1) s.style.border = "2px solid red";
+                cell.appendChild(s);
+            }
+            if(pos === Game.lastMove) cell.innerHTML += `<div class="last-move"></div>`;
+        }
+    }
+
+    function analyzePosition() {
+        document.querySelectorAll(".rank-marker").forEach(m => m.remove());
+        let moves = [];
+        for(let r=0; r<5; r++) for(let c=0; c<5; c++) if(!Game.stones[`${r}-${c}`]) {
+            const res = tryMove(Game.stones, r, c, "black");
+            if(res) moves.push({ r, c, score: minimax(res.state, 2, true, -Infinity, Infinity), cap: res.capturedCount });
+        }
+        moves.sort((a,b) => a.score - b.score);
+        logEl.innerHTML = `<strong>[스승님의 심층 리포트]</strong><br><span style="color:var(--warning)">"AI의 생각: ${Game.lastAiReason || "신중하게 다음 수를 선택하세요."}"</span><hr>`;
+        
+        moves.slice(0, 3).forEach((m, i) => {
+            const marker = document.createElement("div"); marker.className = "rank-marker"; marker.innerText = i+1;
+            document.getElementById(`c-${m.r}-${m.c}`).appendChild(marker);
+            
+            let tactic = ""; let desc = "";
+            const isAttack = getAdj(m.r, m.c).some(n => Game.stones[`${n[0]}-${n[1]}`] === "white");
+            if(m.cap > 0) { tactic = "🔥 포획"; desc = "백돌을 따내며 전황을 뒤집는 결정적인 수입니다."; }
+            else if(isAttack) { tactic = "⚔️ 공격"; desc = "상대 돌을 압박하여 주도권을 가져오는 수입니다."; }
+            else { tactic = "🏗️ 포석"; desc = "집의 기초를 튼튼히 다지는 안정적인 운영입니다."; }
+
+            logEl.innerHTML += `
+                <div class="tactic-card">
+                    <div style="font-weight:bold; color:var(--primary); margin-bottom:3px;">${i+1}순위: [${m.r+1},${m.c+1}] (${tactic})</div>
+                    <div style="font-size:0.75rem; color:#666;">${desc}</div>
+                </div>`;
+        });
+        logEl.scrollTop = 0;
+    }
+
+    function endGameConfirm() {
+        const s = evaluate(Game.stones);
+        const winner = s.bScore > s.wScore ? "흑(사용자)" : "백(AI)";
+        uiMsg.innerText = `🏆 결과: ${winner} 승리! (흑:${Math.round(s.bScore)} vs 백:${Math.round(s.wScore)})`;
+        uiMsg.className = "msg-box msg-result"; uiMsg.style.display = "block";
+    }
+
+    function resetGame() { Object.assign(Game, { stones: {}, turn: "black", history: [], lastMove: null, ko: null, lastAiReason: "" }); initBoard(); updateUI(); uiMsg.style.display = "none"; logEl.innerHTML = "대국을 시작하세요."; }
+    function undoMove() { if(Game.history.length > 0) { const prev = JSON.parse(Game.history.pop()); Object.assign(Game, prev); Game.turn = "black"; updateUI(); uiMsg.style.display = "none"; } }
+    initBoard();
+</script>
+</body>
+</html>
